@@ -44,6 +44,19 @@ type IconName =
 
 const ELECTRONICS_ORGANIZATION_ID = "11111111-1111-4111-8111-111111111111";
 
+/** Return a non-null Supabase client for operations that require a connection.
+ *  Keeping this check in one function gives TypeScript a stable non-null type,
+ *  including inside async callbacks and Promise callbacks.
+ */
+function getSupabaseClient() {
+  if (!supabase) {
+    throw new Error(
+      "Supabase is not configured. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+    );
+  }
+  return supabase;
+}
+
 const iconPaths: Record<IconName, ReactNode> = {
   dashboard: (
     <>
@@ -607,7 +620,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     );
 
   const organizations = await fetchRequired<Organization[]>(
-    supabase
+    getSupabaseClient()
       .from("organizations")
       .select("id,org_code,org_name,manager_name,currency_code,timezone,status")
       .limit(2),
@@ -641,7 +654,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     purchaseOrders,
   ] = await Promise.all([
     fetchRequired<DashboardSummary[]>(
-      supabase
+      getSupabaseClient()
         .from("v_dashboard_summary")
         .select("*")
         .eq("organization_id", orgId)
@@ -649,7 +662,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load dashboard summary",
     ),
     fetchRequired<Product[]>(
-      supabase
+      getSupabaseClient()
         .from("products")
         .select(
           "id,sku,product_name,model_number,category_id,brand_id,selling_price,cost_price,reorder_level,status,image_url,description",
@@ -660,7 +673,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load products",
     ),
     fetchRequired<Category[]>(
-      supabase
+      getSupabaseClient()
         .from("product_categories")
         .select("id,category_name")
         .eq("organization_id", orgId)
@@ -668,7 +681,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load categories",
     ),
     fetchRequired<Brand[]>(
-      supabase
+      getSupabaseClient()
         .from("product_brands")
         .select("id,brand_name")
         .eq("organization_id", orgId)
@@ -676,7 +689,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load brands",
     ),
     fetchRequired<Warehouse[]>(
-      supabase
+      getSupabaseClient()
         .from("warehouses")
         .select("id,warehouse_code,warehouse_name,location,status")
         .eq("organization_id", orgId)
@@ -686,7 +699,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     ),
     fetchAllRequired<Customer>(
       (from, to) =>
-        supabase
+        getSupabaseClient()
           .from("customers")
           .select(
             "id,customer_code,first_name,last_name,email,phone,address,city,region,customer_type,status,created_at",
@@ -699,7 +712,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     ),
     fetchAllRequired<Transaction>(
       (from, to) =>
-        supabase
+        getSupabaseClient()
           .from("sales_transactions")
           .select(
             "id,transaction_no,transaction_date,customer_id,staff_id,subtotal,discount_amount,total_amount,status",
@@ -711,7 +724,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load transactions",
     ),
     fetchRequired<InventoryRow[]>(
-      supabase
+      getSupabaseClient()
         .from("v_inventory_summary")
         .select(
           "inventory_id,product_id,sku,product_name,warehouse_id,warehouse_name,current_stock,threshold,cost_price,stock_value,is_low_stock,last_updated_at",
@@ -721,7 +734,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load inventory",
     ),
     fetchRequired<MonthlyTrend[]>(
-      supabase
+      getSupabaseClient()
         .from("v_sales_monthly")
         .select(
           "year_number,month_key,month_name,revenue,units_sold,order_count,gross_profit",
@@ -732,7 +745,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load monthly sales trend",
     ),
     fetchRequired<TopProduct[]>(
-      supabase
+      getSupabaseClient()
         .from("v_top_products")
         .select(
           "product_id,sku,product_name,category_name,brand_name,units_sold,revenue,gross_profit",
@@ -743,7 +756,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load top products",
     ),
     fetchRequired<CategoryBrandProfit[]>(
-      supabase
+      getSupabaseClient()
         .from("v_profit_by_category_brand")
         .select(
           "category_name,brand_name,revenue,cost_amount,gross_profit,units_sold",
@@ -753,7 +766,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load category and brand profitability",
     ),
     fetchRequired<Staff[]>(
-      supabase
+      getSupabaseClient()
         .from("staff")
         .select("id,employee_code,full_name,email,phone,role,status")
         .eq("organization_id", orgId)
@@ -761,7 +774,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load staff",
     ),
     fetchRequired<PurchaseSummary[]>(
-      supabase
+      getSupabaseClient()
         .from("v_purchase_summary")
         .select(
           "supplier_id,supplier_name,units_ordered,units_received,purchase_amount,purchase_order_count",
@@ -771,7 +784,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load purchase summaries",
     ),
     fetchRequired<Supplier[]>(
-      supabase
+      getSupabaseClient()
         .from("suppliers")
         .select("id,supplier_code,supplier_name,contact_person,email,status")
         .eq("organization_id", orgId)
@@ -779,7 +792,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       "Load suppliers",
     ),
     fetchRequired<PurchaseOrder[]>(
-      supabase
+      getSupabaseClient()
         .from("purchase_orders")
         .select(
           "id,po_number,supplier_id,warehouse_id,po_date,expected_date,received_date,status,total_amount,notes",
@@ -791,7 +804,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
   ]);
 
   const userAccounts = await fetchRequired<UserAccountRow[]>(
-    supabase
+    getSupabaseClient()
       .from("user_accounts")
       .select("staff_id,auth_user_id,last_login_at,account_status")
       .eq("organization_id", orgId),
@@ -823,7 +836,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     const [itemBatch, paymentBatch] = await Promise.all([
       fetchAllRequired<TransactionItem>(
         (from, to) =>
-          supabase
+          getSupabaseClient()
             .from("transaction_items")
             .select("transaction_id,product_id,quantity")
             .in("transaction_id", transactionBatch)
@@ -833,7 +846,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
       ),
       fetchAllRequired<Payment>(
         (from, to) =>
-          supabase
+          getSupabaseClient()
             .from("payments")
             .select("transaction_id,payment_method,payment_status")
             .in("transaction_id", transactionBatch)
@@ -1605,8 +1618,8 @@ function Products({
         const extension =
           form.image_file.name.split(".").pop()?.toLowerCase() || "jpg";
         const path = `${ELECTRONICS_ORGANIZATION_ID}/${crypto.randomUUID()}.${extension}`;
-        const upload = await supabase.storage
-          .from("product-images")
+        const upload = await getSupabaseClient()
+          .storage.from("product-images")
           .upload(path, form.image_file, {
             upsert: true,
             contentType: form.image_file.type,
@@ -1615,13 +1628,13 @@ function Products({
           throw new Error(
             `Image upload failed: ${upload.error.message}. Run supabase/06_admin_workflows.sql first.`,
           );
-        imageUrl = supabase.storage
-          .from("product-images")
+        imageUrl = getSupabaseClient()
+          .storage.from("product-images")
           .getPublicUrl(upload.data.path).data.publicUrl;
       }
 
       if (editingProduct) {
-        const update = await supabase
+        const update = await getSupabaseClient()
           .from("products")
           .update({
             sku: form.sku.trim().toUpperCase(),
@@ -1639,7 +1652,7 @@ function Products({
           .eq("id", editingProduct.id)
           .eq("organization_id", ELECTRONICS_ORGANIZATION_ID);
         if (update.error) throw new Error(update.error.message);
-        const stockUpdate = await supabase
+        const stockUpdate = await getSupabaseClient()
           .from("inventory")
           .update({
             threshold: reorderLevel,
@@ -1652,20 +1665,23 @@ function Products({
             `Product saved, but safety-stock values could not be updated: ${stockUpdate.error.message}`,
           );
       } else {
-        const { error } = await supabase.rpc("create_electronics_product", {
-          p_sku: form.sku.trim(),
-          p_product_name: form.product_name.trim(),
-          p_model_number: form.model_number.trim() || null,
-          p_category_id: form.category_id,
-          p_brand_id: form.brand_id,
-          p_description: form.description.trim() || null,
-          p_cost_price: costPrice,
-          p_selling_price: sellingPrice,
-          p_reorder_level: reorderLevel,
-          p_image_url: imageUrl,
-          p_warehouse_id: form.warehouse_id,
-          p_initial_stock: initialStock,
-        });
+        const { error } = await getSupabaseClient().rpc(
+          "create_electronics_product",
+          {
+            p_sku: form.sku.trim(),
+            p_product_name: form.product_name.trim(),
+            p_model_number: form.model_number.trim() || null,
+            p_category_id: form.category_id,
+            p_brand_id: form.brand_id,
+            p_description: form.description.trim() || null,
+            p_cost_price: costPrice,
+            p_selling_price: sellingPrice,
+            p_reorder_level: reorderLevel,
+            p_image_url: imageUrl,
+            p_warehouse_id: form.warehouse_id,
+            p_initial_stock: initialStock,
+          },
+        );
         if (error) throw new Error(error.message);
       }
 
@@ -1695,7 +1711,7 @@ function Products({
       `Archive ${product.product_name}? It will be hidden from the active catalog but its sales history will remain.`,
     );
     if (!confirmed) return;
-    const { error } = await supabase
+    const { error } = await getSupabaseClient()
       .from("products")
       .update({ status: "inactive", updated_at: new Date().toISOString() })
       .eq("id", product.id)
@@ -2273,14 +2289,14 @@ function Customers({
     };
     try {
       const result = editingId
-        ? await supabase
+        ? await getSupabaseClient()
             .from("customers")
             .update(payload)
             .eq("id", editingId)
             .eq("organization_id", ELECTRONICS_ORGANIZATION_ID)
             .select("id")
             .single()
-        : await supabase
+        : await getSupabaseClient()
             .from("customers")
             .insert({ ...payload, is_demo: false })
             .select("id")
@@ -2900,7 +2916,7 @@ function Transactions({
     setError("");
     setSuccess("");
     try {
-      const { data: result, error: rpcError } = await supabase.rpc(
+      const { data: result, error: rpcError } = await getSupabaseClient().rpc(
         "create_electronics_sale",
         {
           p_customer_id: customerId || null,
@@ -3307,7 +3323,7 @@ function Inventory({
     setSaving(true);
     setError("");
     try {
-      const { error: rpcError } = await supabase.rpc(
+      const { error: rpcError } = await getSupabaseClient().rpc(
         "adjust_electronics_inventory",
         {
           p_inventory_id: selected.inventory_id,
@@ -3357,7 +3373,7 @@ function Inventory({
     setPoSaving(true);
     setPoError("");
     try {
-      const { data: created, error: rpcError } = await supabase.rpc(
+      const { data: created, error: rpcError } = await getSupabaseClient().rpc(
         "create_electronics_purchase_order",
         {
           p_supplier_id: poForm.supplier_id,
@@ -3409,7 +3425,7 @@ function Inventory({
       return;
     setReceivingId(order.id);
     try {
-      const { error: rpcError } = await supabase.rpc(
+      const { error: rpcError } = await getSupabaseClient().rpc(
         "receive_electronics_purchase_order",
         { p_purchase_order_id: order.id },
       );
@@ -4244,24 +4260,22 @@ function Users({
     };
     try {
       if (editingId) {
-        const result = await supabase
+        const result = await getSupabaseClient()
           .from("staff")
           .update(payload)
           .eq("id", editingId)
           .eq("organization_id", ELECTRONICS_ORGANIZATION_ID);
         if (result.error) throw new Error(result.error.message);
       } else {
-        const { data: created, error: createError } = await supabase.rpc(
-          "create_electronics_staff_profile",
-          {
+        const { data: created, error: createError } =
+          await getSupabaseClient().rpc("create_electronics_staff_profile", {
             p_employee_code: payload.employee_code,
             p_full_name: payload.full_name,
             p_email: payload.email,
             p_phone: payload.phone,
             p_role: payload.role,
             p_status: payload.status,
-          },
-        );
+          });
         if (createError)
           throw new Error(
             createError.message.includes("Could not find the function")
@@ -4600,7 +4614,7 @@ function Settings({
     setProfileSaving(true);
     setError("");
     setMessage("");
-    const { error: updateError } = await supabase
+    const { error: updateError } = await getSupabaseClient()
       .from("staff")
       .update({
         full_name: profile.full_name.trim(),
@@ -4635,16 +4649,17 @@ function Settings({
     setPasswordSaving(true);
     setError("");
     setMessage("");
-    const { error: verifyError } = await supabase.auth.signInWithPassword({
-      email,
-      password: passwords.current,
-    });
+    const { error: verifyError } =
+      await getSupabaseClient().auth.signInWithPassword({
+        email,
+        password: passwords.current,
+      });
     if (verifyError) {
       setError(`Current password verification failed: ${verifyError.message}`);
       setPasswordSaving(false);
       return;
     }
-    const { error: updateError } = await supabase.auth.updateUser({
+    const { error: updateError } = await getSupabaseClient().auth.updateUser({
       password: passwords.next,
     });
     if (updateError) setError(updateError.message);
@@ -5041,8 +5056,8 @@ export default function App() {
       return;
     }
     let active = true;
-    supabase.auth
-      .getSession()
+    getSupabaseClient()
+      .auth.getSession()
       .then(({ data, error }) => {
         if (!active) return;
         if (error) setLoginError(error.message);
@@ -5060,7 +5075,7 @@ export default function App() {
       });
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = getSupabaseClient().auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
       if (!nextSession) setLiveData(null);
     });
@@ -5108,18 +5123,18 @@ export default function App() {
     }
     setLoginLoading(true);
     setLoginError("");
-    const { error } = await supabase.auth.signInWithPassword({
+    const { error } = await getSupabaseClient().auth.signInWithPassword({
       email,
       password,
     });
     if (error) {
       setLoginError(error.message);
     } else {
-      const { error: trackingError } = await supabase.rpc(
+      const { error: trackingError } = await getSupabaseClient().rpc(
         "record_electronics_login",
       );
       if (trackingError) {
-        await supabase.auth.signOut();
+        await getSupabaseClient().auth.signOut();
         setLoginError(
           `Login account setup is incomplete: ${trackingError.message}. Confirm migration 06_admin_workflows.sql has been run and this Auth user is linked to an active Electronics user_accounts row.`,
         );
@@ -5129,7 +5144,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    if (supabase) await supabase.auth.signOut();
+    if (supabase) await getSupabaseClient().auth.signOut();
     setSession(null);
     setLiveData(null);
     setDataError("");
