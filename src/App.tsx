@@ -16,6 +16,7 @@ type View =
   | "customers"
   | "transactions"
   | "inventory"
+  | "suppliers"
   | "reports"
   | "users"
   | "settings";
@@ -40,7 +41,8 @@ type IconName =
   | "check"
   | "warning"
   | "refresh"
-  | "lock";
+  | "lock"
+  | "truck";
 
 const ELECTRONICS_ORGANIZATION_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -164,6 +166,13 @@ const iconPaths: Record<IconName, ReactNode> = {
       <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" />
     </>
   ),
+  truck: (
+    <>
+      <path d="M2 6h11v10H2zM13 10h4l3 3v3h-7z" />
+      <circle cx="7" cy="18" r="2" />
+      <circle cx="17" cy="18" r="2" />
+    </>
+  ),
 };
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -192,6 +201,7 @@ const navItems: { id: View; label: string; icon: IconName }[] = [
   { id: "customers", label: "Customers", icon: "users" },
   { id: "transactions", label: "Transactions", icon: "sales" },
   { id: "inventory", label: "Inventory", icon: "inventory" },
+  { id: "suppliers", label: "Suppliers", icon: "truck" },
   { id: "reports", label: "Reports", icon: "reports" },
   { id: "users", label: "Users", icon: "shield" },
   { id: "settings", label: "Settings", icon: "settings" },
@@ -205,6 +215,7 @@ const titles: Record<View, string> = {
   customers: "Customer Management",
   transactions: "Sales & Transactions",
   inventory: "Inventory Management",
+  suppliers: "Supplier Management",
   reports: "Reports & Analytics",
   users: "User Management",
   settings: "System Settings",
@@ -364,6 +375,9 @@ type Supplier = {
   supplier_name: string;
   contact_person: string | null;
   email: string | null;
+  phone: string | null;
+  address: string | null;
+  notes: string | null;
   status: string;
 };
 type PurchaseOrder = {
@@ -786,7 +800,9 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     fetchRequired<Supplier[]>(
       getSupabaseClient()
         .from("suppliers")
-        .select("id,supplier_code,supplier_name,contact_person,email,status")
+        .select(
+          "id,supplier_code,supplier_name,contact_person,email,phone,address,notes,status",
+        )
         .eq("organization_id", orgId)
         .order("supplier_name"),
       "Load suppliers",
@@ -2740,6 +2756,678 @@ function Customers({
                 }}
               >
                 Edit Customer
+              </Button>
+            </div>
+          </section>
+        </div>
+      )}
+      {formSuccess && (
+        <div className="customer-toast" role="status">
+          {formSuccess}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type SupplierFormState = {
+  supplier_code: string;
+  supplier_name: string;
+  contact_person: string;
+  email: string;
+  phone: string;
+  address: string;
+  notes: string;
+  status: "active" | "inactive";
+};
+
+const OPEN_PO_STATUSES = ["draft", "ordered", "partially_received"];
+
+function nextSupplierCode(suppliers: Supplier[]) {
+  const currentMax = suppliers.reduce((max, supplier) => {
+    const match = supplier.supplier_code.match(/(\d+)$/);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return `SUP-${String(currentMax + 1).padStart(3, "0")}`;
+}
+
+function Suppliers({
+  data,
+  onDataChanged,
+}: {
+  data: LiveData;
+  onDataChanged: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [form, setForm] = useState<SupplierFormState | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [profile, setProfile] = useState<Supplier | null>(null);
+  const [statusTarget, setStatusTarget] = useState<Supplier | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [statusError, setStatusError] = useState("");
+  const [formSuccess, setFormSuccess] = useState("");
+
+  const warehouseMap = new Map(
+    data.warehouses.map((item) => [item.id, item.warehouse_name]),
+  );
+  // Purchase spend follows the documented KPI rule: every non-cancelled order.
+  const statsBySupplier = data.purchaseOrders.reduce<
+    Record<string, { orders: number; open: number; spend: number }>
+  >((map, order) => {
+    const current = map[order.supplier_id] ?? { orders: 0, open: 0, spend: 0 };
+    current.orders += 1;
+    if (OPEN_PO_STATUSES.includes(order.status)) current.open += 1;
+    if (order.status !== "cancelled")
+      current.spend += Number(order.total_amount);
+    map[order.supplier_id] = current;
+    return map;
+  }, {});
+  const statsFor = (supplierId: string) =>
+    statsBySupplier[supplierId] ?? { orders: 0, open: 0, spend: 0 };
+
+  const filteredSuppliers = data.suppliers.filter((supplier) => {
+    const searchMatch =
+      `${supplier.supplier_name} ${supplier.supplier_code} ${supplier.contact_person ?? ""} ${supplier.email ?? ""} ${supplier.phone ?? ""}`
+        .toLowerCase()
+        .includes(search.toLowerCase());
+    const statusMatch =
+      statusFilter === "all" || supplier.status === statusFilter;
+    return searchMatch && statusMatch;
+  });
+  const activeCount = data.suppliers.filter(
+    (supplier) => supplier.status === "active",
+  ).length;
+
+  const openAdd = () => {
+    setEditingId(null);
+    setFormError("");
+    setFormSuccess("");
+    setForm({
+      supplier_code: nextSupplierCode(data.suppliers),
+      supplier_name: "",
+      contact_person: "",
+      email: "",
+      phone: "",
+      address: "",
+      notes: "",
+      status: "active",
+    });
+  };
+  const openEdit = (supplier: Supplier) => {
+    setEditingId(supplier.id);
+    setFormError("");
+    setFormSuccess("");
+    setForm({
+      supplier_code: supplier.supplier_code,
+      supplier_name: supplier.supplier_name,
+      contact_person: supplier.contact_person ?? "",
+      email: supplier.email ?? "",
+      phone: supplier.phone ?? "",
+      address: supplier.address ?? "",
+      notes: supplier.notes ?? "",
+      status: supplier.status as SupplierFormState["status"],
+    });
+  };
+
+  const saveSupplier = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase || !form) {
+      setFormError(
+        "Supabase is not configured. Check the project environment variables.",
+      );
+      return;
+    }
+    const editing = editingId
+      ? data.suppliers.find((item) => item.id === editingId)
+      : null;
+    if (
+      editing &&
+      form.status === "inactive" &&
+      editing.status === "active" &&
+      statsFor(editing.id).open > 0
+    ) {
+      setFormError(
+        `This supplier has ${statsFor(editing.id).open} open purchase order(s). Receive or close them before deactivating the supplier.`,
+      );
+      return;
+    }
+    setSaving(true);
+    setFormError("");
+    setFormSuccess("");
+    const payload = {
+      organization_id: ELECTRONICS_ORGANIZATION_ID,
+      supplier_code: form.supplier_code.trim().toUpperCase(),
+      supplier_name: form.supplier_name.trim(),
+      contact_person: form.contact_person.trim() || null,
+      email: form.email.trim() || null,
+      phone: form.phone.trim() || null,
+      address: form.address.trim() || null,
+      notes: form.notes.trim() || null,
+      status: form.status,
+      updated_at: new Date().toISOString(),
+    };
+    try {
+      const result = editingId
+        ? await getSupabaseClient()
+            .from("suppliers")
+            .update(payload)
+            .eq("id", editingId)
+            .eq("organization_id", ELECTRONICS_ORGANIZATION_ID)
+            .select("id")
+            .single()
+        : await getSupabaseClient()
+            .from("suppliers")
+            .insert({ ...payload, is_demo: false })
+            .select("id")
+            .single();
+      if (result.error) throw new Error(result.error.message);
+      setForm(null);
+      setFormSuccess(
+        editingId
+          ? "Supplier details updated."
+          : "Supplier added successfully.",
+      );
+      onDataChanged();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to save supplier.";
+      setFormError(
+        message.toLowerCase().includes("duplicate key")
+          ? "That supplier code already exists in Electronics. Use a different code."
+          : message,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const changeSupplierStatus = async () => {
+    if (!supabase || !statusTarget) return;
+    const nextStatus = statusTarget.status === "active" ? "inactive" : "active";
+    if (nextStatus === "inactive" && statsFor(statusTarget.id).open > 0) {
+      setStatusError(
+        `${statusTarget.supplier_name} has ${statsFor(statusTarget.id).open} open purchase order(s). Receive or close them before deactivating.`,
+      );
+      return;
+    }
+    setSaving(true);
+    setStatusError("");
+    const { error } = await getSupabaseClient()
+      .from("suppliers")
+      .update({ status: nextStatus, updated_at: new Date().toISOString() })
+      .eq("id", statusTarget.id)
+      .eq("organization_id", ELECTRONICS_ORGANIZATION_ID);
+    setSaving(false);
+    if (error) {
+      setStatusError(error.message);
+      return;
+    }
+    setFormSuccess(
+      nextStatus === "inactive"
+        ? `${statusTarget.supplier_name} deactivated.`
+        : `${statusTarget.supplier_name} reactivated.`,
+    );
+    setStatusTarget(null);
+    setProfile(null);
+    onDataChanged();
+  };
+
+  const profileOrders = profile
+    ? data.purchaseOrders
+        .filter((order) => order.supplier_id === profile.id)
+        .sort((a, b) => b.po_date.localeCompare(a.po_date))
+    : [];
+  const profileStats = profile
+    ? statsFor(profile.id)
+    : { orders: 0, open: 0, spend: 0 };
+
+  return (
+    <div>
+      <PageHeader
+        title="Supplier Management"
+        description="Maintain supplier records and review the purchase orders placed with each supplier."
+        action={
+          <Button onClick={openAdd}>
+            <Icon name="plus" /> Add Supplier
+          </Button>
+        }
+      />
+      <div className="toolbar customer-toolbar">
+        <label className="filter-search">
+          <Icon name="search" size={16} />
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search suppliers by name, code, contact..."
+          />
+        </label>
+        <label className="select-filter">
+          <b>Status:</b>
+          <select
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </select>
+        </label>
+      </div>
+      <Card className="data-card customer-data-card">
+        <DataTable
+          headers={[
+            "SUPPLIER",
+            "CONTACT PERSON",
+            "EMAIL ADDRESS",
+            "PHONE NUMBER",
+            "PURCHASE ORDERS",
+            "PURCHASE SPEND",
+            "STATUS",
+            "ACTIONS",
+          ]}
+          rows={filteredSuppliers.map((supplier) => {
+            const stats = statsFor(supplier.id);
+            return [
+              <button
+                type="button"
+                className="customer-text-action"
+                onClick={() => setProfile(supplier)}
+              >
+                <strong>{supplier.supplier_name}</strong>
+                <small>{supplier.supplier_code}</small>
+              </button>,
+              supplier.contact_person ?? "—",
+              supplier.email ?? "—",
+              supplier.phone ?? "—",
+              <span>
+                {formatNumber(stats.orders)}
+                {stats.open > 0 ? ` (${formatNumber(stats.open)} open)` : ""}
+              </span>,
+              formatPHP(stats.spend),
+              <Badge tone={statusTone(supplier.status)}>
+                {supplier.status}
+              </Badge>,
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="customer-text-action"
+                  onClick={() => setProfile(supplier)}
+                >
+                  View
+                </button>
+                <button
+                  type="button"
+                  title={`Edit ${supplier.supplier_name}`}
+                  aria-label={`Edit ${supplier.supplier_name}`}
+                  onClick={() => openEdit(supplier)}
+                >
+                  <Icon name="edit" size={16} />
+                </button>
+              </div>,
+            ];
+          })}
+          emptyTitle="No suppliers found"
+          emptyDetail="Try a different search or filter, or add the first supplier to the Electronics organization."
+          icon="inventory"
+        />
+      </Card>
+      <p className="settings-help">
+        Showing {filteredSuppliers.length} of {data.suppliers.length} supplier
+        records ({activeCount} active). Purchase spend includes every purchase
+        order that is not cancelled. Only active suppliers can be chosen on a
+        new purchase order.
+      </p>
+
+      {form && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !saving) setForm(null);
+          }}
+        >
+          <section
+            className="modal customer-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplier-form-title"
+          >
+            <form onSubmit={saveSupplier}>
+              <div className="customer-modal-head">
+                <div>
+                  <h2 id="supplier-form-title">
+                    {editingId ? "Edit Supplier" : "Add New Supplier"}
+                  </h2>
+                  <p>
+                    Supplier records are stored under the Electronics
+                    organization.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="customer-close"
+                  onClick={() => setForm(null)}
+                  aria-label="Close dialog"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="customer-form-grid">
+                <label>
+                  Supplier Code
+                  <input
+                    value={form.supplier_code}
+                    onChange={(event) =>
+                      setForm({ ...form, supplier_code: event.target.value })
+                    }
+                    required
+                    maxLength={30}
+                  />
+                </label>
+                <label>
+                  Status
+                  <select
+                    value={form.status}
+                    onChange={(event) =>
+                      setForm({
+                        ...form,
+                        status: event.target
+                          .value as SupplierFormState["status"],
+                      })
+                    }
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </label>
+                <label className="customer-field-wide">
+                  Supplier Name
+                  <input
+                    value={form.supplier_name}
+                    onChange={(event) =>
+                      setForm({ ...form, supplier_name: event.target.value })
+                    }
+                    required
+                    maxLength={150}
+                  />
+                </label>
+                <label>
+                  Contact Person
+                  <input
+                    value={form.contact_person}
+                    onChange={(event) =>
+                      setForm({ ...form, contact_person: event.target.value })
+                    }
+                    maxLength={100}
+                  />
+                </label>
+                <label>
+                  Phone Number
+                  <input
+                    type="tel"
+                    value={form.phone}
+                    onChange={(event) =>
+                      setForm({ ...form, phone: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="customer-field-wide">
+                  Email Address
+                  <input
+                    type="email"
+                    value={form.email}
+                    onChange={(event) =>
+                      setForm({ ...form, email: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="customer-field-wide">
+                  Address
+                  <input
+                    value={form.address}
+                    onChange={(event) =>
+                      setForm({ ...form, address: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="customer-field-wide">
+                  Notes
+                  <input
+                    value={form.notes}
+                    onChange={(event) =>
+                      setForm({ ...form, notes: event.target.value })
+                    }
+                    placeholder="Products supplied, payment terms, delivery notes"
+                  />
+                </label>
+              </div>
+              {formError && (
+                <p className="customer-form-error" role="alert">
+                  {formError}
+                </p>
+              )}
+              <div className="customer-modal-actions">
+                <span>
+                  {editingId
+                    ? "Changes save to Supabase immediately."
+                    : "A unique supplier code is suggested automatically."}
+                </span>
+                <Button
+                  kind="secondary"
+                  onClick={() => setForm(null)}
+                  disabled={saving}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={saving}>
+                  {saving
+                    ? "Saving..."
+                    : editingId
+                      ? "Save Changes"
+                      : "Add Supplier"}
+                </Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {profile && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setProfile(null);
+          }}
+        >
+          <section
+            className="modal customer-dialog customer-profile-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplier-profile-title"
+          >
+            <div className="customer-modal-head">
+              <div>
+                <span className="customer-profile-label">SUPPLIER PROFILE</span>
+                <h2 id="supplier-profile-title">{profile.supplier_name}</h2>
+                <p>{profile.supplier_code}</p>
+              </div>
+              <button
+                type="button"
+                className="customer-close"
+                onClick={() => setProfile(null)}
+                aria-label="Close dialog"
+              >
+                ×
+              </button>
+            </div>
+            <div className="customer-profile-grid">
+              <div>
+                <small>Contact person</small>
+                <strong>{profile.contact_person ?? "Not provided"}</strong>
+              </div>
+              <div>
+                <small>Email</small>
+                <strong>{profile.email ?? "Not provided"}</strong>
+              </div>
+              <div>
+                <small>Phone</small>
+                <strong>{profile.phone ?? "Not provided"}</strong>
+              </div>
+              <div>
+                <small>Address</small>
+                <strong>{profile.address ?? "Not provided"}</strong>
+              </div>
+              <div>
+                <small>Notes</small>
+                <strong>{profile.notes ?? "None"}</strong>
+              </div>
+              <div>
+                <small>Supplier status</small>
+                <strong>
+                  <Badge tone={statusTone(profile.status)}>
+                    {profile.status}
+                  </Badge>
+                </strong>
+              </div>
+            </div>
+            <div className="customer-profile-stats">
+              <div>
+                <small>Purchase orders</small>
+                <strong>{formatNumber(profileStats.orders)}</strong>
+              </div>
+              <div>
+                <small>Open orders</small>
+                <strong>{formatNumber(profileStats.open)}</strong>
+              </div>
+              <div>
+                <small>Purchase spend</small>
+                <strong>{formatPHP(profileStats.spend)}</strong>
+              </div>
+            </div>
+            <div className="customer-history-heading">
+              <h3>Purchase Order History</h3>
+              <span>{profileOrders.length} records</span>
+            </div>
+            <div className="customer-history-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>PO NUMBER</th>
+                    <th>ORDER DATE</th>
+                    <th>WAREHOUSE</th>
+                    <th>TOTAL</th>
+                    <th>STATUS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {profileOrders.map((order) => (
+                    <tr key={order.id}>
+                      <td>{order.po_number}</td>
+                      <td>{formatDate(order.po_date)}</td>
+                      <td>
+                        {warehouseMap.get(order.warehouse_id ?? "") ?? "—"}
+                      </td>
+                      <td>{formatPHP(order.total_amount)}</td>
+                      <td>
+                        <Badge tone={statusTone(order.status)}>
+                          {order.status}
+                        </Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {profileOrders.length === 0 && (
+                <EmptyState
+                  title="No purchase orders yet"
+                  detail="Orders placed with this supplier will appear here. Create one from Inventory → New Purchase Order."
+                  icon="inventory"
+                />
+              )}
+            </div>
+            <div className="customer-modal-actions">
+              <span>Supplier details are scoped to Electronics.</span>
+              <Button kind="secondary" onClick={() => setProfile(null)}>
+                Close
+              </Button>
+              <Button
+                kind="secondary"
+                onClick={() => {
+                  setStatusError("");
+                  setStatusTarget(profile);
+                }}
+              >
+                {profile.status === "active" ? "Deactivate" : "Reactivate"}
+              </Button>
+              <Button
+                onClick={() => {
+                  const selected = profile;
+                  setProfile(null);
+                  openEdit(selected);
+                }}
+              >
+                Edit Supplier
+              </Button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {statusTarget && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !saving)
+              setStatusTarget(null);
+          }}
+        >
+          <section
+            className="modal customer-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="supplier-status-title"
+          >
+            <div className="customer-modal-head">
+              <div>
+                <h2 id="supplier-status-title">
+                  {statusTarget.status === "active"
+                    ? "Deactivate supplier?"
+                    : "Reactivate supplier?"}
+                </h2>
+                <p>
+                  {statusTarget.status === "active"
+                    ? `${statusTarget.supplier_name} will no longer be available on new purchase orders. Existing orders and history are kept.`
+                    : `${statusTarget.supplier_name} will be available on new purchase orders again.`}
+                </p>
+              </div>
+            </div>
+            {statusError && (
+              <p className="customer-form-error" role="alert">
+                {statusError}
+              </p>
+            )}
+            <div className="customer-modal-actions">
+              <span />
+              <Button
+                kind="secondary"
+                onClick={() => setStatusTarget(null)}
+                disabled={saving}
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={() => void changeSupplierStatus()}
+                disabled={saving}
+              >
+                {saving
+                  ? "Saving..."
+                  : statusTarget.status === "active"
+                    ? "Deactivate"
+                    : "Reactivate"}
               </Button>
             </div>
           </section>
@@ -5174,6 +5862,8 @@ export default function App() {
         return <Transactions data={liveData} onDataChanged={refresh} />;
       case "inventory":
         return <Inventory data={liveData} onDataChanged={refresh} />;
+      case "suppliers":
+        return <Suppliers data={liveData} onDataChanged={refresh} />;
       case "reports":
         return <Reports data={liveData} />;
       case "users":
