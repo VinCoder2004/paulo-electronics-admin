@@ -291,16 +291,25 @@ type Transaction = {
   discount_amount: number | string;
   total_amount: number | string;
   status: string;
+  notes: string | null;
+  fulfillment_status: string;
+  fulfillment_method: "delivery" | "pickup" | null;
+  contact_phone: string | null;
+  delivery_address: string | null;
+  status_reason: string | null;
 };
 type TransactionItem = {
   transaction_id: string;
   product_id: string;
   quantity: number;
+  unit_price: number | string;
+  line_total: number | string;
 };
 type Payment = {
   transaction_id: string;
   payment_method: string;
   payment_status: string;
+  payment_reference: string | null;
 };
 type InventoryRow = {
   inventory_id: string;
@@ -596,6 +605,39 @@ function statusTone(status: string): "green" | "amber" | "red" | "gray" {
   return "gray";
 }
 
+const ORDER_STAGE_LABELS: Record<string, string> = {
+  pending: "Awaiting confirmation",
+  confirmed: "Confirmed",
+  out_for_delivery: "Out for delivery",
+  ready_for_pickup: "Ready for pickup",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+  refunded: "Refunded",
+};
+const OPEN_ORDER_STAGES = [
+  "pending",
+  "confirmed",
+  "out_for_delivery",
+  "ready_for_pickup",
+];
+function orderStageLabel(stage: string) {
+  return ORDER_STAGE_LABELS[stage] ?? stage;
+}
+function orderStageTone(
+  stage: string,
+): "blue" | "green" | "amber" | "red" | "gray" {
+  if (stage === "pending") return "amber";
+  if (OPEN_ORDER_STAGES.includes(stage)) return "blue";
+  if (stage === "delivered") return "green";
+  if (stage === "cancelled" || stage === "refunded") return "red";
+  return "gray";
+}
+const isWebOrder = (transaction: Transaction) =>
+  Boolean(transaction.fulfillment_method);
+const isOpenOrder = (transaction: Transaction) =>
+  isWebOrder(transaction) &&
+  OPEN_ORDER_STAGES.includes(transaction.fulfillment_status);
+
 async function fetchRequired<T>(
   request: PromiseLike<{ data: T | null; error: { message: string } | null }>,
   label: string,
@@ -729,7 +771,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
         getSupabaseClient()
           .from("sales_transactions")
           .select(
-            "id,transaction_no,transaction_date,customer_id,staff_id,subtotal,discount_amount,total_amount,status",
+            "id,transaction_no,transaction_date,customer_id,staff_id,subtotal,discount_amount,total_amount,status,notes,fulfillment_status,fulfillment_method,contact_phone,delivery_address,status_reason",
           )
           .eq("organization_id", orgId)
           .order("transaction_date", { ascending: false })
@@ -854,7 +896,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
         (from, to) =>
           getSupabaseClient()
             .from("transaction_items")
-            .select("transaction_id,product_id,quantity")
+            .select("transaction_id,product_id,quantity,unit_price,line_total")
             .in("transaction_id", transactionBatch)
             .order("transaction_id")
             .range(from, to),
@@ -864,7 +906,9 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
         (from, to) =>
           getSupabaseClient()
             .from("payments")
-            .select("transaction_id,payment_method,payment_status")
+            .select(
+              "transaction_id,payment_method,payment_status,payment_reference",
+            )
             .in("transaction_id", transactionBatch)
             .order("transaction_id")
             .range(from, to),
@@ -3442,6 +3486,348 @@ function Suppliers({
   );
 }
 
+function OrderDialog({
+  data,
+  orderId,
+  onClose,
+  onChanged,
+}: {
+  data: LiveData;
+  orderId: string;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  type OrderAction = "delivered" | "cancelled" | "refunded";
+  const [action, setAction] = useState<OrderAction | null>(null);
+  const [reason, setReason] = useState("");
+  const [reference, setReference] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const order = data.transactions.find((item) => item.id === orderId);
+  if (!order) return null;
+  const customer = data.customers.find((item) => item.id === order.customer_id);
+  const payment = data.payments.find(
+    (item) => item.transaction_id === order.id,
+  );
+  const lines = data.transactionItems
+    .filter((item) => item.transaction_id === order.id)
+    .map((item) => ({
+      ...item,
+      product: data.products.find((product) => product.id === item.product_id),
+    }));
+  const stage = order.fulfillment_status;
+  const method = order.fulfillment_method;
+  const isOpen = OPEN_ORDER_STAGES.includes(stage);
+  const paidInCash = payment?.payment_method === "Cash";
+
+  const changeStatus = async (
+    next: string,
+    extra: { reason?: string; reference?: string } = {},
+  ) => {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const { error: rpcError } = await getSupabaseClient().rpc(
+        "set_electronics_order_status",
+        {
+          p_transaction_id: order.id,
+          p_new_status: next,
+          p_reason: extra.reason ?? null,
+          p_payment_reference: extra.reference ?? null,
+        },
+      );
+      if (rpcError) {
+        throw new Error(
+          rpcError.message.includes("Could not find the function")
+            ? "The order status update is not installed yet. Run supabase/10_order_status_management.sql in the Supabase SQL Editor, then try again."
+            : rpcError.message,
+        );
+      }
+      setNotice(`Order marked ${orderStageLabel(next).toLowerCase()}.`);
+      setAction(null);
+      setReason("");
+      setReference("");
+      onChanged();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Unable to update this order.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitAction = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!action) return;
+    if (action === "delivered") {
+      if (!paidInCash && reference.trim().length < 4) {
+        setError(
+          `Enter the ${payment?.payment_method ?? "payment"} reference number.`,
+        );
+        return;
+      }
+      void changeStatus("delivered", { reference: reference.trim() });
+      return;
+    }
+    if (reason.trim().length < 3) {
+      setError("Enter a short reason.");
+      return;
+    }
+    void changeStatus(action, { reason: reason.trim() });
+  };
+
+  const actionCopy: Record<OrderAction, { title: string; detail: string }> = {
+    delivered: {
+      title: "Mark as delivered",
+      detail: paidInCash
+        ? "Records the cash payment as received, takes the items out of stock and counts this order in sales."
+        : "Records the payment as received, takes the items out of stock and counts this order in sales.",
+    },
+    cancelled: {
+      title: "Cancel this order",
+      detail:
+        "Releases the reserved stock. The customer will see the reason you enter.",
+    },
+    refunded: {
+      title: "Refund this order",
+      detail:
+        "Returns the items to stock, marks the payment refunded and removes the order from sales.",
+    },
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) onClose();
+      }}
+    >
+      <section
+        className="modal customer-dialog order-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="order-dialog-title"
+      >
+        <div className="customer-modal-head">
+          <div>
+            <h2 id="order-dialog-title">Order {order.transaction_no}</h2>
+            <p>Placed {formatDate(order.transaction_date)}</p>
+          </div>
+          <button
+            className="customer-close"
+            type="button"
+            onClick={onClose}
+            aria-label="Close order details"
+          >
+            ×
+          </button>
+        </div>
+        <div className="order-badges">
+          <Badge tone={orderStageTone(stage)}>{orderStageLabel(stage)}</Badge>
+          <Badge tone={statusTone(order.status)}>{order.status}</Badge>
+        </div>
+        <dl className="order-facts">
+          <div>
+            <dt>Customer</dt>
+            <dd>
+              {customer
+                ? `${customer.first_name} ${customer.last_name}`
+                : "Customer"}
+            </dd>
+          </div>
+          <div>
+            <dt>Contact number</dt>
+            <dd>{order.contact_phone || "—"}</dd>
+          </div>
+          <div>
+            <dt>{method === "pickup" ? "Pickup" : "Delivery address"}</dt>
+            <dd>
+              {method === "pickup"
+                ? "Customer picks up at the store"
+                : order.delivery_address || "—"}
+            </dd>
+          </div>
+          <div>
+            <dt>Payment</dt>
+            <dd>
+              {payment
+                ? `${payment.payment_method} · ${payment.payment_status}`
+                : "—"}
+              {payment?.payment_reference
+                ? ` · Ref ${payment.payment_reference}`
+                : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>Order total</dt>
+            <dd>{formatPHP(order.total_amount)}</dd>
+          </div>
+          <div>
+            <dt>Customer note</dt>
+            <dd>{order.notes || "None"}</dd>
+          </div>
+        </dl>
+        <div className="order-items-wrap">
+          <table className="order-items">
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>Qty</th>
+                <th>Price</th>
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((line, index) => (
+                <tr key={`${line.product_id}-${index}`}>
+                  <td>
+                    <strong>{line.product?.product_name ?? "Product"}</strong>
+                    <small>{line.product?.sku}</small>
+                  </td>
+                  <td>{formatNumber(line.quantity)}</td>
+                  <td>{formatPHP(line.unit_price)}</td>
+                  <td>{formatPHP(line.line_total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {order.status_reason && (
+          <p className="order-reason">
+            <b>{stage === "refunded" ? "Refund reason" : "Reason"}:</b>{" "}
+            {order.status_reason}
+          </p>
+        )}
+        {notice && <p className="order-notice">{notice}</p>}
+        {error && <p className="customer-form-error">{error}</p>}
+        {!action && (isOpen || stage === "delivered") && (
+          <div className="order-actions">
+            {stage === "pending" && (
+              <Button
+                disabled={saving}
+                onClick={() => void changeStatus("confirmed")}
+              >
+                Confirm order
+              </Button>
+            )}
+            {stage === "confirmed" && method === "delivery" && (
+              <Button
+                disabled={saving}
+                onClick={() => void changeStatus("out_for_delivery")}
+              >
+                Out for delivery
+              </Button>
+            )}
+            {stage === "confirmed" && method === "pickup" && (
+              <Button
+                disabled={saving}
+                onClick={() => void changeStatus("ready_for_pickup")}
+              >
+                Ready for pickup
+              </Button>
+            )}
+            {isOpen && (
+              <Button
+                kind={stage === "pending" ? "secondary" : "primary"}
+                disabled={saving}
+                onClick={() => {
+                  setError("");
+                  setAction("delivered");
+                }}
+              >
+                Mark delivered
+              </Button>
+            )}
+            {isOpen && (
+              <Button
+                kind="danger"
+                disabled={saving}
+                onClick={() => {
+                  setError("");
+                  setAction("cancelled");
+                }}
+              >
+                Cancel order
+              </Button>
+            )}
+            {stage === "delivered" && (
+              <Button
+                kind="danger"
+                disabled={saving}
+                onClick={() => {
+                  setError("");
+                  setAction("refunded");
+                }}
+              >
+                Refund order
+              </Button>
+            )}
+          </div>
+        )}
+        {action && (
+          <form className="order-panel" onSubmit={submitAction}>
+            <strong>{actionCopy[action].title}</strong>
+            <p>{actionCopy[action].detail}</p>
+            <div className="customer-form-grid">
+              {action === "delivered" && !paidInCash && (
+                <label className="customer-field-wide">
+                  {payment?.payment_method} reference number
+                  <input
+                    value={reference}
+                    onChange={(event) => setReference(event.target.value)}
+                    placeholder="Reference from the payment receipt"
+                    autoFocus
+                  />
+                </label>
+              )}
+              {action !== "delivered" && (
+                <label className="customer-field-wide">
+                  Reason
+                  <textarea
+                    value={reason}
+                    onChange={(event) => setReason(event.target.value)}
+                    rows={3}
+                    placeholder={
+                      action === "cancelled"
+                        ? "For example: item out of stock, outside delivery area"
+                        : "For example: defective item returned"
+                    }
+                    autoFocus
+                  />
+                </label>
+              )}
+            </div>
+            <div className="customer-modal-actions">
+              <Button
+                type="button"
+                kind="secondary"
+                disabled={saving}
+                onClick={() => {
+                  setAction(null);
+                  setError("");
+                }}
+              >
+                Back
+              </Button>
+              <Button
+                type="submit"
+                kind={action === "delivered" ? "primary" : "danger"}
+                disabled={saving}
+              >
+                {saving ? "Saving…" : `Confirm: ${actionCopy[action].title}`}
+              </Button>
+            </div>
+          </form>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function Transactions({
   data,
   onDataChanged,
@@ -3452,6 +3838,8 @@ function Transactions({
   type CartLine = { productId: string; quantity: number; warehouseId: string };
   const [status, setStatus] = useState("all");
   const [paymentFilter, setPaymentFilter] = useState("all");
+  const [orderFilter, setOrderFilter] = useState("all");
+  const [openOrderId, setOpenOrderId] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
@@ -3484,9 +3872,18 @@ function Transactions({
     return (
       (status === "all" || transaction.status === status) &&
       (paymentFilter === "all" ||
-        paymentRecord?.payment_method === paymentFilter)
+        paymentRecord?.payment_method === paymentFilter) &&
+      (orderFilter === "all" ||
+        (orderFilter === "open"
+          ? isOpenOrder(transaction)
+          : isWebOrder(transaction) &&
+            transaction.fulfillment_status === orderFilter))
     );
   });
+  const openOrders = data.transactions.filter(isOpenOrder);
+  const waitingOrders = openOrders.filter(
+    (transaction) => transaction.fulfillment_status === "pending",
+  ).length;
   const methods = ["Card", "Cash", "GCash", "Maya", "Bank Transfer"];
   const availableProducts = data.products.filter(
     (product) =>
@@ -3657,7 +4054,40 @@ function Transactions({
           </Button>
         }
       />
+      {openOrders.length > 0 && (
+        <div className="order-alert" role="status">
+          <div>
+            <strong>
+              {waitingOrders > 0
+                ? `${waitingOrders} web order${waitingOrders === 1 ? "" : "s"} waiting for confirmation`
+                : `${openOrders.length} open web order${openOrders.length === 1 ? "" : "s"}`}
+            </strong>
+            <span>
+              {openOrders.length} open in total. Open an order to confirm,
+              deliver or cancel it.
+            </span>
+          </div>
+          <Button kind="secondary" onClick={() => setOrderFilter("open")}>
+            Show open orders
+          </Button>
+        </div>
+      )}
       <div className="toolbar transaction-toolbar">
+        <label className="select-filter">
+          <b>Order progress:</b>
+          <select
+            value={orderFilter}
+            onChange={(event) => setOrderFilter(event.target.value)}
+          >
+            <option value="all">All orders</option>
+            <option value="open">Open web orders</option>
+            {Object.keys(ORDER_STAGE_LABELS).map((value) => (
+              <option key={value} value={value}>
+                {orderStageLabel(value)}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="select-filter">
           <b>Status:</b>
           <select
@@ -3710,6 +4140,8 @@ function Transactions({
               "AMOUNT",
               "METHOD",
               "STATUS",
+              "ORDER",
+              "ACTIONS",
             ]}
             rows={rows.map((transaction) => {
               const paymentRecord = paymentMap.get(transaction.id);
@@ -3725,10 +4157,29 @@ function Transactions({
                 <Badge tone={statusTone(transaction.status)}>
                   {transaction.status}
                 </Badge>,
+                isWebOrder(transaction) ? (
+                  <Badge tone={orderStageTone(transaction.fulfillment_status)}>
+                    {orderStageLabel(transaction.fulfillment_status)}
+                  </Badge>
+                ) : (
+                  "In-store"
+                ),
+                isWebOrder(transaction) ? (
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      onClick={() => setOpenOrderId(transaction.id)}
+                    >
+                      {isOpenOrder(transaction) ? "Manage" : "View"}
+                    </button>
+                  </div>
+                ) : (
+                  "—"
+                ),
               ];
             })}
             emptyTitle="No transactions found"
-            emptyDetail="Completed sales will appear here after checkout."
+            emptyDetail="Completed sales and customer web orders will appear here."
             icon="sales"
           />
         </Card>
@@ -3923,6 +4374,14 @@ function Transactions({
           enabled.
         </span>
       </div>
+      {openOrderId && (
+        <OrderDialog
+          data={data}
+          orderId={openOrderId}
+          onClose={() => setOpenOrderId(null)}
+          onChanged={onDataChanged}
+        />
+      )}
     </div>
   );
 }
