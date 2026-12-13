@@ -851,7 +851,7 @@ tbody tr:hover {
 
 .transactions-grid {
   display: grid;
-  grid-template-columns: 1.28fr 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   align-items: start;
 }
@@ -3551,3 +3551,79 @@ textarea:focus-visible {
 .transaction-history table { min-width: 720px; }
 .transaction-history th:first-child,
 .transaction-history td:first-child { padding-left: 16px; }
+/* Long tables: scroll inside the table and keep the headings in view. */
+.table-wrap {
+  max-height: max(360px, 68vh);
+  overflow: auto;
+}
+.table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.pagination {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pagination > div {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.page-jump {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.page-jump input {
+  width: 68px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}
+
+/* Sales & Transactions tabs */
+.view-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+.view-tabs button {
+  padding: 10px 16px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--muted);
+  font-weight: 700;
+  cursor: pointer;
+}
+.view-tabs button.active {
+  border-bottom-color: var(--blue);
+  color: var(--blue);
+}
+.transaction-toolbar {
+  flex-wrap: wrap;
+}
+.transaction-toolbar input[type="date"] {
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.transactions-grid .checkout {
+  width: 100%;
+  max-width: 760px;
+  justify-self: center;
+}
+@media print {
+  .table-wrap {
+    max-height: none;
+    overflow: visible;
+  }
+  .pagination,
+  .view-tabs {
+    display: none;
+  }
+}

@@ -1,4 +1,12 @@
-import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
 import type { FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
@@ -526,39 +534,141 @@ function DataTable({
   emptyTitle,
   emptyDetail,
   icon = "empty",
+  pageSize = 20,
+  resetKey = "",
 }: {
   headers: string[];
   rows: ReactNode[][];
   emptyTitle: string;
   emptyDetail: string;
   icon?: IconName;
+  pageSize?: number;
+  /** Go back to page 1 whenever this changes (search text, filters). */
+  resetKey?: string;
 }) {
+  const [position, setPosition] = useState({ key: resetKey, page: 1 });
+  const [jump, setJump] = useState("");
+  const [printing, setPrinting] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  if (position.key !== resetKey) setPosition({ key: resetKey, page: 1 });
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const page =
+    position.key === resetKey ? Math.min(position.page, pageCount) : 1;
+  const first = (page - 1) * pageSize;
+  // Printing includes every row, not only the page on screen.
+  const visibleRows = printing ? rows : rows.slice(first, first + pageSize);
+
+  useEffect(() => {
+    const before = () => flushSync(() => setPrinting(true));
+    const after = () => setPrinting(false);
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
+  }, []);
+
+  const goTo = (next: number) => {
+    setPosition({
+      key: resetKey,
+      page: Math.min(pageCount, Math.max(1, next)),
+    });
+    if (wrapRef.current) wrapRef.current.scrollTop = 0;
+  };
+  const submitJump = () => {
+    const target = Math.floor(Number(jump));
+    if (jump && Number.isFinite(target)) goTo(target);
+    setJump("");
+  };
+
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            {headers.map((header) => (
-              <th key={header}>{header}</th>
-            ))}
-          </tr>
-        </thead>
-        {rows.length > 0 ? (
-          <tbody>
-            {rows.map((row, index) => (
-              <tr key={index}>
-                {row.map((cell, cellIndex) => (
-                  <td key={cellIndex}>{cell}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        ) : null}
-      </table>
-      {rows.length === 0 && (
-        <EmptyState title={emptyTitle} detail={emptyDetail} icon={icon} />
+    <>
+      <div className="table-wrap" ref={wrapRef}>
+        <table>
+          <thead>
+            <tr>
+              {headers.map((header) => (
+                <th key={header}>{header}</th>
+              ))}
+            </tr>
+          </thead>
+          {rows.length > 0 ? (
+            <tbody>
+              {visibleRows.map((row, index) => (
+                <tr key={first + index}>
+                  {row.map((cell, cellIndex) => (
+                    <td key={cellIndex}>{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          ) : null}
+        </table>
+        {rows.length === 0 && (
+          <EmptyState title={emptyTitle} detail={emptyDetail} icon={icon} />
+        )}
+      </div>
+      {rows.length > pageSize && (
+        <div className="pagination">
+          <span>
+            Showing {formatNumber(first + 1)}-
+            {formatNumber(Math.min(first + pageSize, rows.length))} of{" "}
+            {formatNumber(rows.length)}
+          </span>
+          <div>
+            <Button
+              kind="secondary"
+              disabled={page <= 1}
+              onClick={() => goTo(1)}
+            >
+              First
+            </Button>
+            <Button
+              kind="secondary"
+              disabled={page <= 1}
+              onClick={() => goTo(page - 1)}
+            >
+              Previous
+            </Button>
+            <label className="page-jump">
+              Page
+              <input
+                type="number"
+                min="1"
+                max={pageCount}
+                aria-label="Go to page"
+                value={jump}
+                placeholder={String(page)}
+                onChange={(event) => setJump(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    submitJump();
+                  }
+                }}
+                onBlur={submitJump}
+              />
+              of {formatNumber(pageCount)}
+            </label>
+            <Button
+              kind="secondary"
+              disabled={page >= pageCount}
+              onClick={() => goTo(page + 1)}
+            >
+              Next
+            </Button>
+            <Button
+              kind="secondary"
+              disabled={page >= pageCount}
+              onClick={() => goTo(pageCount)}
+            >
+              Last
+            </Button>
+          </div>
+        </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -935,7 +1045,7 @@ async function fetchLiveData(authUserId?: string): Promise<LiveData> {
     payments,
     inventory,
     warehouses,
-    monthlyTrend: monthlyTrend.slice(-12),
+    monthlyTrend,
     topProducts,
     categoryProfit,
     staff: staffWithAccounts,
@@ -1165,7 +1275,18 @@ function MetricCard({
 }
 
 function SalesTrendChart({ rows }: { rows: MonthlyTrend[] }) {
-  const chartRows = rows.slice(-8);
+  const chartRows = rows;
+  // With many months, label only 8 of them, evenly spaced from first to last.
+  const labelCount = Math.min(8, chartRows.length);
+  const labelRows = Array.from(
+    { length: labelCount },
+    (_, index) =>
+      chartRows[
+        Math.round(
+          (index * (chartRows.length - 1)) / Math.max(1, labelCount - 1),
+        )
+      ],
+  );
   if (chartRows.length === 0)
     return (
       <Card className="chart-card">
@@ -1215,17 +1336,18 @@ function SalesTrendChart({ rows }: { rows: MonthlyTrend[] }) {
           <line className="gridline" x1="0" y1="138" x2="720" y2="138" />
           <line className="gridline" x1="0" y1="196" x2="720" y2="196" />
           <polyline points={polyline} />
-          {points.map((point, index) => (
-            <circle
-              key={`${point.x}-${index}`}
-              cx={point.x}
-              cy={point.y}
-              r="5"
-            />
-          ))}
+          {chartRows.length <= 18 &&
+            points.map((point, index) => (
+              <circle
+                key={`${point.x}-${index}`}
+                cx={point.x}
+                cy={point.y}
+                r="5"
+              />
+            ))}
         </svg>
         <div className="chart-labels">
-          {chartRows.map((row, index) => (
+          {labelRows.map((row, index) => (
             <span key={`${row.year_number}-${row.month_key}-${index}`}>
               {String(row.month_name).slice(0, 3)} '
               {String(row.year_number).slice(-2)}
@@ -1296,7 +1418,7 @@ function Dashboard({ data }: { data: LiveData }) {
           note="At or below reorder threshold"
         />
       </div>
-      <SalesTrendChart rows={data.monthlyTrend} />
+      <SalesTrendChart rows={data.monthlyTrend.slice(-8)} />
       <Card className="top-products">
         <div className="section-heading">
           <div>
@@ -1524,9 +1646,6 @@ function Products({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
-  const [page, setPage] = useState(1);
-  const pageSize = 8;
-
   const categoryMap = new Map(
     data.categories.map((item) => [item.id, item.category_name]),
   );
@@ -1559,8 +1678,6 @@ function Products({
       (stockStatus === "in" && stock > product.reorder_level);
     return matchesSearch && matchesCategory && matchesStock;
   });
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const visibleRows = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   const closeForm = () => {
     setForm(null);
@@ -2043,7 +2160,6 @@ function Products({
             value={search}
             onChange={(event) => {
               setSearch(event.target.value);
-              setPage(1);
             }}
             placeholder="Search products by SKU, name..."
           />
@@ -2054,7 +2170,6 @@ function Products({
             value={category}
             onChange={(event) => {
               setCategory(event.target.value);
-              setPage(1);
             }}
           >
             <option value="all">All Categories</option>
@@ -2071,7 +2186,6 @@ function Products({
             value={stockStatus}
             onChange={(event) => {
               setStockStatus(event.target.value);
-              setPage(1);
             }}
           >
             <option value="all">All Stock Levels</option>
@@ -2084,7 +2198,6 @@ function Products({
       <Card className="data-card product-list-card">
         <DataTable
           headers={[
-            "",
             "IMAGE",
             "PRODUCT NAME",
             "CODE (SKU)",
@@ -2095,14 +2208,11 @@ function Products({
             "STATUS",
             "ACTIONS",
           ]}
-          rows={visibleRows.map((product) => {
+          resetKey={`${search}|${category}|${stockStatus}`}
+          rows={filtered.map((product) => {
             const stock = stockMap[product.id] ?? 0;
             const image = productImage(product);
             return [
-              <input
-                type="checkbox"
-                aria-label={`Select ${product.product_name}`}
-              />,
               image ? (
                 <img
                   className="product-thumb"
@@ -2161,40 +2271,6 @@ function Products({
           emptyDetail="There are no active products matching this search or filter."
           icon="chip"
         />
-        <div className="pagination">
-          <span>
-            Showing {filtered.length ? (page - 1) * pageSize + 1 : 0}-
-            {Math.min(page * pageSize, filtered.length)} of {filtered.length}{" "}
-            items
-          </span>
-          <div>
-            <Button
-              kind="secondary"
-              disabled={page <= 1}
-              onClick={() => setPage((value) => Math.max(1, value - 1))}
-            >
-              Previous
-            </Button>
-            {Array.from({ length: pageCount }, (_, index) => index + 1)
-              .slice(0, 5)
-              .map((pageNumber) => (
-                <button
-                  className={`page ${page === pageNumber ? "active" : ""}`}
-                  key={pageNumber}
-                  onClick={() => setPage(pageNumber)}
-                >
-                  {pageNumber}
-                </button>
-              ))}
-            <Button
-              kind="secondary"
-              disabled={page >= pageCount}
-              onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
       </Card>
       {formSuccess && (
         <div className="customer-toast" role="status">
@@ -2428,6 +2504,7 @@ function Customers({
             "STATUS",
             "ACTIONS",
           ]}
+          resetKey={search}
           rows={filteredCustomers.map((customer) => [
             <button
               type="button"
@@ -3071,6 +3148,7 @@ function Suppliers({
             "STATUS",
             "ACTIONS",
           ]}
+          resetKey={`${search}|${statusFilter}`}
           rows={filteredSuppliers.map((supplier) => {
             const stats = statsFor(supplier.id);
             return [
@@ -3828,6 +3906,28 @@ function OrderDialog({
   );
 }
 
+// Calendar date in the shop's timezone, as YYYY-MM-DD.
+const manilaDay = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Manila",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function dateRange(period: string, from: string, to: string): [string, string] {
+  const today = manilaDay.format(new Date());
+  if (period === "today") return [today, today];
+  if (period === "week") {
+    const monday = new Date(`${today}T00:00:00Z`);
+    monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+    return [monday.toISOString().slice(0, 10), today];
+  }
+  if (period === "month") return [`${today.slice(0, 7)}-01`, today];
+  if (period === "custom") return [from, to];
+  if (/^\d{4}$/.test(period)) return [`${period}-01-01`, `${period}-12-31`];
+  return ["", ""];
+}
+
 function Transactions({
   data,
   onDataChanged,
@@ -3843,6 +3943,11 @@ function Transactions({
   const [customerId, setCustomerId] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
+  const [tab, setTab] = useState<"history" | "checkout">("history");
+  const [query, setQuery] = useState("");
+  const [period, setPeriod] = useState("all");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [discount, setDiscount] = useState("0");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
@@ -3867,8 +3972,33 @@ function Transactions({
     },
     {},
   );
+  const [rangeStart, rangeEnd] = dateRange(period, fromDate, toDate);
+  const needle = query.trim().toLowerCase();
+  const years = Array.from(
+    new Set(
+      data.transactions.map((transaction) =>
+        manilaDay.format(new Date(transaction.transaction_date)).slice(0, 4),
+      ),
+    ),
+  );
   const rows = data.transactions.filter((transaction) => {
     const paymentRecord = paymentMap.get(transaction.id);
+    if (rangeStart || rangeEnd) {
+      const day = manilaDay.format(new Date(transaction.transaction_date));
+      if (rangeStart && day < rangeStart) return false;
+      if (rangeEnd && day > rangeEnd) return false;
+    }
+    if (needle) {
+      const customer = transaction.customer_id
+        ? (customerMap.get(transaction.customer_id) ?? "")
+        : "Walk-in";
+      if (
+        !`${transaction.transaction_no} ${customer}`
+          .toLowerCase()
+          .includes(needle)
+      )
+        return false;
+    }
     return (
       (status === "all" || transaction.status === status) &&
       (paymentFilter === "all" ||
@@ -3892,6 +4022,21 @@ function Transactions({
         .toLowerCase()
         .includes(productSearch.toLowerCase()),
   );
+  const filtersActive =
+    Boolean(needle) ||
+    period !== "all" ||
+    status !== "all" ||
+    paymentFilter !== "all" ||
+    orderFilter !== "all";
+  const clearFilters = () => {
+    setQuery("");
+    setPeriod("all");
+    setFromDate("");
+    setToDate("");
+    setStatus("all");
+    setPaymentFilter("all");
+    setOrderFilter("all");
+  };
   const stockFor = (productId: string, warehouseId: string) =>
     data.inventory.find(
       (item) =>
@@ -4043,13 +4188,7 @@ function Transactions({
         title="Sales & Transactions"
         description="Review transaction history and create Electronics checkout sessions."
         action={
-          <Button
-            onClick={() =>
-              document
-                .getElementById("checkout-panel")
-                ?.scrollIntoView({ behavior: "smooth", block: "start" })
-            }
-          >
+          <Button onClick={() => setTab("checkout")}>
             <Icon name="plus" /> New Transaction
           </Button>
         }
@@ -4067,303 +4206,404 @@ function Transactions({
               deliver or cancel it.
             </span>
           </div>
-          <Button kind="secondary" onClick={() => setOrderFilter("open")}>
+          <Button
+            kind="secondary"
+            onClick={() => {
+              clearFilters();
+              setOrderFilter("open");
+              setTab("history");
+            }}
+          >
             Show open orders
           </Button>
         </div>
       )}
-      <div className="toolbar transaction-toolbar">
-        <label className="select-filter">
-          <b>Order progress:</b>
-          <select
-            value={orderFilter}
-            onChange={(event) => setOrderFilter(event.target.value)}
-          >
-            <option value="all">All orders</option>
-            <option value="open">Open web orders</option>
-            {Object.keys(ORDER_STAGE_LABELS).map((value) => (
-              <option key={value} value={value}>
-                {orderStageLabel(value)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="select-filter">
-          <b>Status:</b>
-          <select
-            value={status}
-            onChange={(event) => setStatus(event.target.value)}
-          >
-            <option value="all">All statuses</option>
-            {["completed", "pending", "cancelled", "refunded"].map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="select-filter">
-          <b>Payment:</b>
-          <select
-            value={paymentFilter}
-            onChange={(event) => setPaymentFilter(event.target.value)}
-          >
-            <option value="all">All methods</option>
-            {Array.from(
-              new Set(data.payments.map((item) => item.payment_method)),
-            ).map((method) => (
-              <option value={method} key={method}>
-                {method}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="scope-inline">
-          <Icon name="lock" size={14} /> Electronics
-        </span>
+      <div className="view-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "history"}
+          className={tab === "history" ? "active" : ""}
+          onClick={() => setTab("history")}
+        >
+          Transaction History
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "checkout"}
+          className={tab === "checkout" ? "active" : ""}
+          onClick={() => setTab("checkout")}
+        >
+          New Checkout
+          {cartDetails.length > 0 && ` (${cartDetails.length})`}
+        </button>
       </div>
-      <div className="transactions-grid">
-        <Card className="transaction-history">
-          <div className="section-heading">
-            <div>
-              <h2>Transaction History Logs</h2>
-              <p>Recorded sales and payment statuses.</p>
-            </div>
-            <Badge tone="green">{rows.length} records</Badge>
-          </div>
-          <DataTable
-            headers={[
-              "TRANSACTION ID",
-              "CUSTOMER",
-              "DATE",
-              "ITEM QTY",
-              "AMOUNT",
-              "METHOD",
-              "STATUS",
-              "ORDER",
-              "ACTIONS",
-            ]}
-            rows={rows.map((transaction) => {
-              const paymentRecord = paymentMap.get(transaction.id);
-              return [
-                <strong>{transaction.transaction_no}</strong>,
-                transaction.customer_id
-                  ? (customerMap.get(transaction.customer_id) ?? "Customer")
-                  : "Walk-in",
-                formatDate(transaction.transaction_date),
-                formatNumber(itemCountMap[transaction.id] ?? 0),
-                formatPHP(transaction.total_amount),
-                paymentRecord?.payment_method ?? "—",
-                <Badge tone={statusTone(transaction.status)}>
-                  {transaction.status}
-                </Badge>,
-                isWebOrder(transaction) ? (
-                  <Badge tone={orderStageTone(transaction.fulfillment_status)}>
-                    {orderStageLabel(transaction.fulfillment_status)}
-                  </Badge>
-                ) : (
-                  "In-store"
-                ),
-                isWebOrder(transaction) ? (
-                  <div className="row-actions">
-                    <button
-                      type="button"
-                      onClick={() => setOpenOrderId(transaction.id)}
-                    >
-                      {isOpenOrder(transaction) ? "Manage" : "View"}
-                    </button>
-                  </div>
-                ) : (
-                  "—"
-                ),
-              ];
-            })}
-            emptyTitle="No transactions found"
-            emptyDetail="Completed sales and customer web orders will appear here."
-            icon="sales"
-          />
-        </Card>
-        <Card className="checkout" id="checkout-panel">
-          <div className="checkout-heading">
-            <div>
-              <span className="eyebrow">POINT OF SALE</span>
-              <h2>New Checkout Session</h2>
-            </div>
-            <Badge tone="blue">Electronics</Badge>
-          </div>
-          <form onSubmit={completeSale}>
-            <label>
-              Customer
-              <select
-                value={customerId}
-                onChange={(event) => setCustomerId(event.target.value)}
-              >
-                <option value="">Walk-in Customer</option>
-                {data.customers
-                  .filter((customer) => customer.status === "active")
-                  .map((customer) => (
-                    <option value={customer.id} key={customer.id}>
-                      {customer.first_name} {customer.last_name} ·{" "}
-                      {customer.customer_code}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label>
-              Product Lookup / Scan
-              <div className="checkout-product-add">
-                <input
-                  value={productSearch}
-                  onChange={(event) => {
-                    setProductSearch(event.target.value);
-                    setSelectedProductId("");
-                  }}
-                  placeholder="Search product by name or SKU..."
-                />
-                <select
-                  aria-label="Select product"
-                  value={selectedProductId}
-                  onChange={(event) => setSelectedProductId(event.target.value)}
-                >
-                  <option value="">Choose product</option>
-                  {availableProducts.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.product_name} · {product.sku}
-                    </option>
-                  ))}
-                </select>
-                <Button type="button" onClick={addProduct}>
-                  Add
-                </Button>
-              </div>
-            </label>
-            <span className="eyebrow">
-              ADDED LINE ITEMS ({cartDetails.length})
-            </span>
-            <div className="checkout-lines">
-              {cartDetails.map((line) => (
-                <div
-                  className="line-item"
-                  key={`${line.productId}-${line.warehouseId}`}
-                >
-                  <div>
-                    <strong>{line.product!.product_name}</strong>
-                    <small>
-                      {formatPHP(line.product!.selling_price)} each ·{" "}
-                      {line.product!.sku}
-                    </small>
-                    <small>
-                      {data.warehouses.find(
-                        (item) => item.id === line.warehouseId,
-                      )?.warehouse_name ?? "Warehouse"}{" "}
-                      · {stockFor(line.productId, line.warehouseId)} available
-                    </small>
-                  </div>
-                  <div className="quantity-control">
-                    <button
-                      type="button"
-                      onClick={() => changeQuantity(line, -1)}
-                      aria-label="Decrease quantity"
-                    >
-                      −
-                    </button>
-                    <span>{line.quantity}</span>
-                    <button
-                      type="button"
-                      onClick={() => changeQuantity(line, 1)}
-                      aria-label="Increase quantity"
-                    >
-                      +
-                    </button>
-                  </div>
-                  <strong>
-                    {formatPHP(
-                      Number(line.product!.selling_price) * line.quantity,
-                    )}
-                  </strong>
-                  <button
-                    type="button"
-                    className="remove-line"
-                    onClick={() =>
-                      setCart((current) =>
-                        current.filter((item) => item !== line),
-                      )
-                    }
-                    aria-label="Remove item"
-                  >
-                    ×
-                  </button>
-                </div>
+      {tab === "history" && (
+        <div className="toolbar transaction-toolbar">
+          <label className="filter-search">
+            <Icon name="search" size={16} />
+            <input
+              aria-label="Search transactions"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Transaction no. or customer..."
+            />
+          </label>
+          <label className="select-filter">
+            <b>Date:</b>
+            <select
+              value={period}
+              onChange={(event) => setPeriod(event.target.value)}
+            >
+              <option value="all">All dates</option>
+              <option value="today">Today</option>
+              <option value="week">This week</option>
+              <option value="month">This month</option>
+              {years.map((year) => (
+                <option key={year} value={year}>
+                  Year {year}
+                </option>
               ))}
-              {!cartDetails.length && (
-                <EmptyState
-                  title="No products added"
-                  detail="Search for an in-stock product and add it to this checkout."
-                  icon="chip"
-                />
-              )}
-            </div>
-            <div className="checkout-totals">
-              <p>
-                <span>Subtotal</span>
-                <strong>{formatPHP(subtotal)}</strong>
-              </p>
-              <label>
-                <span>Discount (₱)</span>
+              <option value="custom">Custom range</option>
+            </select>
+          </label>
+          {period === "custom" && (
+            <>
+              <label className="select-filter">
+                <b>From:</b>
                 <input
-                  type="number"
-                  min="0"
-                  max={subtotal}
-                  step="0.01"
-                  value={discount}
-                  onChange={(event) => setDiscount(event.target.value)}
+                  type="date"
+                  value={fromDate}
+                  onChange={(event) => setFromDate(event.target.value)}
                 />
               </label>
-              <p className="grand-total">
-                <span>Total Bill</span>
-                <strong>{formatPHP(total)}</strong>
-              </p>
-              <small>
-                Tax is not separately calculated in the current project data
-                model. Total = subtotal − discount.
-              </small>
-            </div>
-            <span className="eyebrow">PAYMENT METHOD</span>
-            <div className="payment-methods">
-              {methods.map((method) => (
-                <button
-                  type="button"
-                  className={paymentMethod === method ? "active" : ""}
-                  onClick={() => setPaymentMethod(method)}
-                  key={method}
-                >
-                  {method}
-                </button>
+              <label className="select-filter">
+                <b>To:</b>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(event) => setToDate(event.target.value)}
+                />
+              </label>
+            </>
+          )}
+          <label className="select-filter">
+            <b>Order progress:</b>
+            <select
+              value={orderFilter}
+              onChange={(event) => setOrderFilter(event.target.value)}
+            >
+              <option value="all">All orders</option>
+              <option value="open">Open web orders</option>
+              {Object.keys(ORDER_STAGE_LABELS).map((value) => (
+                <option key={value} value={value}>
+                  {orderStageLabel(value)}
+                </option>
               ))}
-            </div>
-            <label>
-              Notes (optional)
-              <input
-                value={notes}
-                onChange={(event) => setNotes(event.target.value)}
-                placeholder="Optional transaction note"
-              />
-            </label>
-            {error && (
-              <p className="customer-form-error" role="alert">
-                {error}
-              </p>
-            )}
-            {success && (
-              <p className="form-success" role="status">
-                {success}
-              </p>
-            )}
-            <Button type="submit" disabled={saving || cartDetails.length === 0}>
-              {saving ? "Processing Sale..." : "Complete Sale"}
+            </select>
+          </label>
+          <label className="select-filter">
+            <b>Status:</b>
+            <select
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option value="all">All statuses</option>
+              {["completed", "pending", "cancelled", "refunded"].map(
+                (value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <label className="select-filter">
+            <b>Payment:</b>
+            <select
+              value={paymentFilter}
+              onChange={(event) => setPaymentFilter(event.target.value)}
+            >
+              <option value="all">All methods</option>
+              {Array.from(
+                new Set(data.payments.map((item) => item.payment_method)),
+              ).map((method) => (
+                <option value={method} key={method}>
+                  {method}
+                </option>
+              ))}
+            </select>
+          </label>
+          {filtersActive && (
+            <Button kind="secondary" onClick={clearFilters}>
+              Clear filters
             </Button>
-          </form>
-        </Card>
+          )}
+        </div>
+      )}
+      <div className="transactions-grid">
+        {tab === "history" && (
+          <Card className="transaction-history">
+            <div className="section-heading">
+              <div>
+                <h2>Transaction History Logs</h2>
+                <p>Recorded sales and payment statuses.</p>
+              </div>
+              <Badge tone="green">{rows.length} records</Badge>
+            </div>
+            <DataTable
+              resetKey={[
+                needle,
+                period,
+                fromDate,
+                toDate,
+                status,
+                paymentFilter,
+                orderFilter,
+              ].join("|")}
+              headers={[
+                "TRANSACTION ID",
+                "CUSTOMER",
+                "DATE",
+                "ITEM QTY",
+                "AMOUNT",
+                "METHOD",
+                "STATUS",
+                "ORDER",
+                "ACTIONS",
+              ]}
+              rows={rows.map((transaction) => {
+                const paymentRecord = paymentMap.get(transaction.id);
+                return [
+                  <strong>{transaction.transaction_no}</strong>,
+                  transaction.customer_id
+                    ? (customerMap.get(transaction.customer_id) ?? "Customer")
+                    : "Walk-in",
+                  formatDate(transaction.transaction_date),
+                  formatNumber(itemCountMap[transaction.id] ?? 0),
+                  formatPHP(transaction.total_amount),
+                  paymentRecord?.payment_method ?? "—",
+                  <Badge tone={statusTone(transaction.status)}>
+                    {transaction.status}
+                  </Badge>,
+                  isWebOrder(transaction) ? (
+                    <Badge
+                      tone={orderStageTone(transaction.fulfillment_status)}
+                    >
+                      {orderStageLabel(transaction.fulfillment_status)}
+                    </Badge>
+                  ) : (
+                    "In-store"
+                  ),
+                  isWebOrder(transaction) ? (
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        onClick={() => setOpenOrderId(transaction.id)}
+                      >
+                        {isOpenOrder(transaction) ? "Manage" : "View"}
+                      </button>
+                    </div>
+                  ) : (
+                    "—"
+                  ),
+                ];
+              })}
+              emptyTitle="No transactions found"
+              emptyDetail="Completed sales and customer web orders will appear here."
+              icon="sales"
+            />
+          </Card>
+        )}
+        {tab === "checkout" && (
+          <Card className="checkout">
+            <div className="checkout-heading">
+              <div>
+                <span className="eyebrow">POINT OF SALE</span>
+                <h2>New Checkout Session</h2>
+              </div>
+              <Badge tone="blue">Electronics</Badge>
+            </div>
+            <form onSubmit={completeSale}>
+              <label>
+                Customer
+                <select
+                  value={customerId}
+                  onChange={(event) => setCustomerId(event.target.value)}
+                >
+                  <option value="">Walk-in Customer</option>
+                  {data.customers
+                    .filter((customer) => customer.status === "active")
+                    .map((customer) => (
+                      <option value={customer.id} key={customer.id}>
+                        {customer.first_name} {customer.last_name} ·{" "}
+                        {customer.customer_code}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Product Lookup / Scan
+                <div className="checkout-product-add">
+                  <input
+                    value={productSearch}
+                    onChange={(event) => {
+                      setProductSearch(event.target.value);
+                      setSelectedProductId("");
+                    }}
+                    placeholder="Search product by name or SKU..."
+                  />
+                  <select
+                    aria-label="Select product"
+                    value={selectedProductId}
+                    onChange={(event) =>
+                      setSelectedProductId(event.target.value)
+                    }
+                  >
+                    <option value="">Choose product</option>
+                    {availableProducts.map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.product_name} · {product.sku}
+                      </option>
+                    ))}
+                  </select>
+                  <Button type="button" onClick={addProduct}>
+                    Add
+                  </Button>
+                </div>
+              </label>
+              <span className="eyebrow">
+                ADDED LINE ITEMS ({cartDetails.length})
+              </span>
+              <div className="checkout-lines">
+                {cartDetails.map((line) => (
+                  <div
+                    className="line-item"
+                    key={`${line.productId}-${line.warehouseId}`}
+                  >
+                    <div>
+                      <strong>{line.product!.product_name}</strong>
+                      <small>
+                        {formatPHP(line.product!.selling_price)} each ·{" "}
+                        {line.product!.sku}
+                      </small>
+                      <small>
+                        {data.warehouses.find(
+                          (item) => item.id === line.warehouseId,
+                        )?.warehouse_name ?? "Warehouse"}{" "}
+                        · {stockFor(line.productId, line.warehouseId)} available
+                      </small>
+                    </div>
+                    <div className="quantity-control">
+                      <button
+                        type="button"
+                        onClick={() => changeQuantity(line, -1)}
+                        aria-label="Decrease quantity"
+                      >
+                        −
+                      </button>
+                      <span>{line.quantity}</span>
+                      <button
+                        type="button"
+                        onClick={() => changeQuantity(line, 1)}
+                        aria-label="Increase quantity"
+                      >
+                        +
+                      </button>
+                    </div>
+                    <strong>
+                      {formatPHP(
+                        Number(line.product!.selling_price) * line.quantity,
+                      )}
+                    </strong>
+                    <button
+                      type="button"
+                      className="remove-line"
+                      onClick={() =>
+                        setCart((current) =>
+                          current.filter((item) => item !== line),
+                        )
+                      }
+                      aria-label="Remove item"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                {!cartDetails.length && (
+                  <EmptyState
+                    title="No products added"
+                    detail="Search for an in-stock product and add it to this checkout."
+                    icon="chip"
+                  />
+                )}
+              </div>
+              <div className="checkout-totals">
+                <p>
+                  <span>Subtotal</span>
+                  <strong>{formatPHP(subtotal)}</strong>
+                </p>
+                <label>
+                  <span>Discount (₱)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max={subtotal}
+                    step="0.01"
+                    value={discount}
+                    onChange={(event) => setDiscount(event.target.value)}
+                  />
+                </label>
+                <p className="grand-total">
+                  <span>Total Bill</span>
+                  <strong>{formatPHP(total)}</strong>
+                </p>
+                <small>
+                  Tax is not separately calculated in the current project data
+                  model. Total = subtotal − discount.
+                </small>
+              </div>
+              <span className="eyebrow">PAYMENT METHOD</span>
+              <div className="payment-methods">
+                {methods.map((method) => (
+                  <button
+                    type="button"
+                    className={paymentMethod === method ? "active" : ""}
+                    onClick={() => setPaymentMethod(method)}
+                    key={method}
+                  >
+                    {method}
+                  </button>
+                ))}
+              </div>
+              <label>
+                Notes (optional)
+                <input
+                  value={notes}
+                  onChange={(event) => setNotes(event.target.value)}
+                  placeholder="Optional transaction note"
+                />
+              </label>
+              {error && (
+                <p className="customer-form-error" role="alert">
+                  {error}
+                </p>
+              )}
+              {success && (
+                <p className="form-success" role="status">
+                  {success}
+                </p>
+              )}
+              <Button
+                type="submit"
+                disabled={saving || cartDetails.length === 0}
+              >
+                {saving ? "Processing Sale..." : "Complete Sale"}
+              </Button>
+            </form>
+          </Card>
+        )}
       </div>
       <div className="info-note">
         <Icon name="shield" size={18} />
@@ -4693,6 +4933,7 @@ function Inventory({
             "LAST UPDATED",
             "ACTION",
           ]}
+          resetKey={`${search}|${warehouse}|${filter}`}
           rows={filtered.map((item) => {
             const product = data.products.find(
               (entry) => entry.id === item.product_id,
@@ -5491,6 +5732,7 @@ function Users({
             "STATUS",
             "ACTIONS",
           ]}
+          resetKey={`${search}|${role}`}
           rows={filtered.map((person) => [
             <strong>{person.full_name}</strong>,
             person.email ?? "—",
