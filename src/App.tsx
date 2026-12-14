@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import OlapCube from "./OlapCube";
 import type { FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
@@ -5290,6 +5291,7 @@ function Inventory({
 function Reports({ data }: { data: LiveData }) {
   const [range, setRange] = useState("30");
   const [reportType, setReportType] = useState("sales");
+  const [tab, setTab] = useState<"reports" | "olap">("reports");
   const chartRows =
     range === "all"
       ? data.monthlyTrend
@@ -5357,220 +5359,249 @@ function Reports({ data }: { data: LiveData }) {
         title="Reports & Analytics"
         description="Business performance reports based on Electronics data warehouse facts."
         action={
-          <div className="report-actions">
-            <Button kind="secondary" onClick={() => window.print()}>
-              Print Report
-            </Button>
-            <Button onClick={exportCsv}>Export CSV</Button>
-          </div>
+          tab === "reports" && (
+            <div className="report-actions">
+              <Button kind="secondary" onClick={() => window.print()}>
+                Print Report
+              </Button>
+              <Button onClick={exportCsv}>Export CSV</Button>
+            </div>
+          )
         }
       />
-      <div className="toolbar report-filters">
-        <label className="select-filter">
-          <b>Date Range:</b>
-          <select
-            value={range}
-            onChange={(event) => setRange(event.target.value)}
-          >
-            <option value="30">Last Month</option>
-            <option value="90">Last 90 Days</option>
-            <option value="180">Last 6 Months</option>
-            <option value="all">All Available Months</option>
-          </select>
-        </label>
-        <label className="select-filter">
-          <b>Organization:</b>
-          <select value="electronics" disabled>
-            <option value="electronics">Electronics</option>
-          </select>
-        </label>
-        <label className="select-filter">
-          <b>Report Type:</b>
-          <select
-            value={reportType}
-            onChange={(event) => setReportType(event.target.value)}
-          >
-            <option value="sales">Sales & Revenue Overview</option>
-            <option value="inventory">Inventory Overview</option>
-            <option value="purchases">Purchasing Overview</option>
-          </select>
-        </label>
+      <div className="view-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "reports"}
+          className={tab === "reports" ? "active" : ""}
+          onClick={() => setTab("reports")}
+        >
+          Reports
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "olap"}
+          className={tab === "olap" ? "active" : ""}
+          onClick={() => setTab("olap")}
+        >
+          OLAP
+        </button>
       </div>
-      <div className="kpi-grid report-kpis">
-        <MetricCard
-          label="TOTAL REVENUE"
-          value={formatPHP(data.dashboard.total_revenue)}
-          note="Completed and paid sales · all available history"
-        />
-        <MetricCard
-          label="AVERAGE ORDER"
-          value={formatPHP(data.dashboard.average_order_value)}
-          note={`${formatNumber(data.dashboard.completed_orders)} completed orders`}
-        />
-        <MetricCard
-          label="TOTAL ORDERS"
-          value={formatNumber(data.dashboard.completed_orders)}
-          note={`${formatNumber(data.transactions.length)} transaction records`}
-        />
-        <MetricCard
-          label="RETURN RATE"
-          value={`${returnRate.toFixed(1)}%`}
-          note={`${refunded} refunded of ${data.transactions.length} transactions`}
-        />
-      </div>
-      {reportType === "sales" && (
-        <div className="report-grid report-grid-expanded">
-          <SalesTrendChart rows={chartRows} />
-          <Card className="top-products">
-            <div className="section-heading">
-              <div>
-                <h2>Top Selling Products</h2>
-                <p>Ranked by units sold and revenue.</p>
-              </div>
-              <Badge tone="green">Live</Badge>
-            </div>
-            {data.topProducts.slice(0, 6).map((product, index) => (
-              <div className="ranking" key={product.product_id}>
-                <div>
-                  <strong>
-                    {index + 1}. {product.product_name}
-                  </strong>
-                  <span>{formatPHP(product.revenue)}</span>
+      {tab === "olap" && <OlapCube />}
+      {tab === "reports" && (
+        <>
+          <div className="toolbar report-filters">
+            <label className="select-filter">
+              <b>Date Range:</b>
+              <select
+                value={range}
+                onChange={(event) => setRange(event.target.value)}
+              >
+                <option value="30">Last Month</option>
+                <option value="90">Last 90 Days</option>
+                <option value="180">Last 6 Months</option>
+                <option value="all">All Available Months</option>
+              </select>
+            </label>
+            <label className="select-filter">
+              <b>Organization:</b>
+              <select value="electronics" disabled>
+                <option value="electronics">Electronics</option>
+              </select>
+            </label>
+            <label className="select-filter">
+              <b>Report Type:</b>
+              <select
+                value={reportType}
+                onChange={(event) => setReportType(event.target.value)}
+              >
+                <option value="sales">Sales & Revenue Overview</option>
+                <option value="inventory">Inventory Overview</option>
+                <option value="purchases">Purchasing Overview</option>
+              </select>
+            </label>
+          </div>
+          <div className="kpi-grid report-kpis">
+            <MetricCard
+              label="TOTAL REVENUE"
+              value={formatPHP(data.dashboard.total_revenue)}
+              note="Completed and paid sales · all available history"
+            />
+            <MetricCard
+              label="AVERAGE ORDER"
+              value={formatPHP(data.dashboard.average_order_value)}
+              note={`${formatNumber(data.dashboard.completed_orders)} completed orders`}
+            />
+            <MetricCard
+              label="TOTAL ORDERS"
+              value={formatNumber(data.dashboard.completed_orders)}
+              note={`${formatNumber(data.transactions.length)} transaction records`}
+            />
+            <MetricCard
+              label="RETURN RATE"
+              value={`${returnRate.toFixed(1)}%`}
+              note={`${refunded} refunded of ${data.transactions.length} transactions`}
+            />
+          </div>
+          {reportType === "sales" && (
+            <div className="report-grid report-grid-expanded">
+              <SalesTrendChart rows={chartRows} />
+              <Card className="top-products">
+                <div className="section-heading">
+                  <div>
+                    <h2>Top Selling Products</h2>
+                    <p>Ranked by units sold and revenue.</p>
+                  </div>
+                  <Badge tone="green">Live</Badge>
                 </div>
-                <i>
-                  <b
-                    style={{
-                      width: `${Math.max(4, (Number(product.units_sold) / Math.max(1, ...data.topProducts.map((item) => Number(item.units_sold)))) * 100)}%`,
-                    }}
+                {data.topProducts.slice(0, 6).map((product, index) => (
+                  <div className="ranking" key={product.product_id}>
+                    <div>
+                      <strong>
+                        {index + 1}. {product.product_name}
+                      </strong>
+                      <span>{formatPHP(product.revenue)}</span>
+                    </div>
+                    <i>
+                      <b
+                        style={{
+                          width: `${Math.max(4, (Number(product.units_sold) / Math.max(1, ...data.topProducts.map((item) => Number(item.units_sold)))) * 100)}%`,
+                        }}
+                      />
+                    </i>
+                    <small>
+                      {formatNumber(product.units_sold)} units sold ·{" "}
+                      {product.category_name ?? "Uncategorized"}
+                    </small>
+                  </div>
+                ))}
+                {!data.topProducts.length && (
+                  <EmptyState
+                    title="No products ranked"
+                    detail="Complete paid sales to calculate product rankings."
+                    icon="reports"
                   />
-                </i>
-                <small>
-                  {formatNumber(product.units_sold)} units sold ·{" "}
-                  {product.category_name ?? "Uncategorized"}
-                </small>
+                )}
+              </Card>
+              <Card className="category-report">
+                <div className="section-heading">
+                  <div>
+                    <h2>Sales by Category</h2>
+                    <p>Revenue mix by product category.</p>
+                  </div>
+                  <Badge tone="green">Live</Badge>
+                </div>
+                <div
+                  className="donut"
+                  style={{ background: `conic-gradient(${donutStops})` }}
+                >
+                  <strong>
+                    {formatPHP(categoryTotal)}
+                    <small>Revenue</small>
+                  </strong>
+                </div>
+                {categories.map(([name, amount], index) => (
+                  <p className="category-legend" key={name}>
+                    <span>
+                      <i
+                        style={{
+                          background: `var(--report-color-${index % 6})`,
+                        }}
+                      />
+                      {name} (
+                      {categoryTotal
+                        ? ((amount / categoryTotal) * 100).toFixed(1)
+                        : "0.0"}
+                      %)
+                    </span>
+                    <strong>{formatPHP(amount)}</strong>
+                  </p>
+                ))}
+                {!categories.length && (
+                  <EmptyState
+                    title="No category revenue yet"
+                    detail="Category shares will appear when product sales are recorded."
+                    icon="reports"
+                  />
+                )}
+              </Card>
+            </div>
+          )}
+          {reportType === "inventory" && (
+            <Card>
+              <div className="section-heading">
+                <div>
+                  <h2>Inventory Stock Position</h2>
+                  <p>Current on-hand stock by product and warehouse.</p>
+                </div>
+                <Badge tone="green">Live</Badge>
               </div>
-            ))}
-            {!data.topProducts.length && (
-              <EmptyState
-                title="No products ranked"
-                detail="Complete paid sales to calculate product rankings."
+              <DataTable
+                headers={[
+                  "PRODUCT",
+                  "SKU",
+                  "WAREHOUSE",
+                  "CURRENT STOCK",
+                  "THRESHOLD",
+                  "STOCK VALUE",
+                  "STATUS",
+                ]}
+                rows={data.inventory.map((item) => [
+                  item.product_name,
+                  item.sku,
+                  item.warehouse_name,
+                  formatNumber(item.current_stock),
+                  formatNumber(item.threshold),
+                  formatPHP(item.stock_value),
+                  <Badge tone={item.is_low_stock ? "amber" : "green"}>
+                    {item.is_low_stock ? "Low Stock" : "In Stock"}
+                  </Badge>,
+                ])}
+                emptyTitle="No inventory snapshots"
+                emptyDetail="Inventory records will appear after products have stock."
+                icon="inventory"
+              />
+            </Card>
+          )}
+          {reportType === "purchases" && (
+            <Card>
+              <div className="section-heading">
+                <div>
+                  <h2>Purchase Summary by Supplier</h2>
+                  <p>Purchase order quantities and costs.</p>
+                </div>
+                <Badge tone="green">Live</Badge>
+              </div>
+              <DataTable
+                headers={[
+                  "SUPPLIER",
+                  "PURCHASE ORDERS",
+                  "UNITS ORDERED",
+                  "UNITS RECEIVED",
+                  "PURCHASE AMOUNT",
+                ]}
+                rows={data.purchases.map((purchase) => [
+                  purchase.supplier_name,
+                  formatNumber(purchase.purchase_order_count),
+                  formatNumber(purchase.units_ordered),
+                  formatNumber(purchase.units_received),
+                  formatPHP(purchase.purchase_amount),
+                ])}
+                emptyTitle="No purchase records yet"
+                emptyDetail="Supplier purchase totals appear when purchase orders are recorded."
                 icon="reports"
               />
-            )}
-          </Card>
-          <Card className="category-report">
-            <div className="section-heading">
-              <div>
-                <h2>Sales by Category</h2>
-                <p>Revenue mix by product category.</p>
-              </div>
-              <Badge tone="green">Live</Badge>
-            </div>
-            <div
-              className="donut"
-              style={{ background: `conic-gradient(${donutStops})` }}
-            >
-              <strong>
-                {formatPHP(categoryTotal)}
-                <small>Revenue</small>
-              </strong>
-            </div>
-            {categories.map(([name, amount], index) => (
-              <p className="category-legend" key={name}>
-                <span>
-                  <i
-                    style={{ background: `var(--report-color-${index % 6})` }}
-                  />
-                  {name} (
-                  {categoryTotal
-                    ? ((amount / categoryTotal) * 100).toFixed(1)
-                    : "0.0"}
-                  %)
-                </span>
-                <strong>{formatPHP(amount)}</strong>
-              </p>
-            ))}
-            {!categories.length && (
-              <EmptyState
-                title="No category revenue yet"
-                detail="Category shares will appear when product sales are recorded."
-                icon="reports"
-              />
-            )}
-          </Card>
-        </div>
+            </Card>
+          )}
+          <p className="settings-help">
+            Revenue and profit are calculated from the Electronics data
+            warehouse. Inventory is a point-in-time snapshot and should not be
+            summed across dates.
+          </p>
+        </>
       )}
-      {reportType === "inventory" && (
-        <Card>
-          <div className="section-heading">
-            <div>
-              <h2>Inventory Stock Position</h2>
-              <p>Current on-hand stock by product and warehouse.</p>
-            </div>
-            <Badge tone="green">Live</Badge>
-          </div>
-          <DataTable
-            headers={[
-              "PRODUCT",
-              "SKU",
-              "WAREHOUSE",
-              "CURRENT STOCK",
-              "THRESHOLD",
-              "STOCK VALUE",
-              "STATUS",
-            ]}
-            rows={data.inventory.map((item) => [
-              item.product_name,
-              item.sku,
-              item.warehouse_name,
-              formatNumber(item.current_stock),
-              formatNumber(item.threshold),
-              formatPHP(item.stock_value),
-              <Badge tone={item.is_low_stock ? "amber" : "green"}>
-                {item.is_low_stock ? "Low Stock" : "In Stock"}
-              </Badge>,
-            ])}
-            emptyTitle="No inventory snapshots"
-            emptyDetail="Inventory records will appear after products have stock."
-            icon="inventory"
-          />
-        </Card>
-      )}
-      {reportType === "purchases" && (
-        <Card>
-          <div className="section-heading">
-            <div>
-              <h2>Purchase Summary by Supplier</h2>
-              <p>Purchase order quantities and costs.</p>
-            </div>
-            <Badge tone="green">Live</Badge>
-          </div>
-          <DataTable
-            headers={[
-              "SUPPLIER",
-              "PURCHASE ORDERS",
-              "UNITS ORDERED",
-              "UNITS RECEIVED",
-              "PURCHASE AMOUNT",
-            ]}
-            rows={data.purchases.map((purchase) => [
-              purchase.supplier_name,
-              formatNumber(purchase.purchase_order_count),
-              formatNumber(purchase.units_ordered),
-              formatNumber(purchase.units_received),
-              formatPHP(purchase.purchase_amount),
-            ])}
-            emptyTitle="No purchase records yet"
-            emptyDetail="Supplier purchase totals appear when purchase orders are recorded."
-            icon="reports"
-          />
-        </Card>
-      )}
-      <p className="settings-help">
-        Revenue and profit are calculated from the Electronics data warehouse.
-        Inventory is a point-in-time snapshot and should not be summed across
-        dates.
-      </p>
     </div>
   );
 }
